@@ -1,0 +1,255 @@
+name: iceberg-converter
+
+services:
+
+  # ── Storage + catalog ─────────────────────────────────────────────────────
+
+  minio:
+    image: minio/minio:RELEASE.2024-01-16T16-07-38Z
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: polaris_root
+      MINIO_ROOT_PASSWORD: polaris_pass
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      start_period: 15s
+      interval: 5s
+      retries: 12
+
+  bucket-setup:
+    image: minio/mc
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "
+        until mc alias set local http://minio:9000 polaris_root polaris_pass; do
+          sleep 1
+        done &&
+        mc mb local/bucket123 --ignore-existing &&
+        echo Bucket setup complete.
+      "
+
+  polaris:
+    image: apache/polaris:latest
+    ports:
+      - "8181:8181"
+      - "8182:8182"
+      - "5005:5005"
+    depends_on:
+      minio:
+        condition: service_healthy
+      bucket-setup:
+        condition: service_completed_successfully
+    environment:
+      JAVA_DEBUG: true
+      JAVA_DEBUG_PORT: "*:5005"
+      AWS_REGION: us-west-2
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      POLARIS_BOOTSTRAP_CREDENTIALS: POLARIS,root,s3cr3t
+      polaris.realm-context.realms: POLARIS
+      quarkus.otel.sdk.disabled: "true"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8182/q/health"]
+      interval: 2s
+      timeout: 10s
+      retries: 10
+      start_period: 10s
+
+  polaris-setup:
+    image: alpine/curl:8.19.0
+    depends_on:
+      polaris:
+        condition: service_healthy
+    environment:
+      - CLIENT_ID=root
+      - CLIENT_SECRET=s3cr3t
+      - CATALOG_NAME=quickstart_catalog
+      - REALM=POLARIS
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+        apk add --no-cache jq
+
+        TOKEN=$$(curl --fail-with-body -s -X POST http://polaris:8181/api/catalog/v1/oauth/tokens \
+          -H 'Content-Type: application/x-www-form-urlencoded' \
+          -d "grant_type=client_credentials&client_id=$${CLIENT_ID}&client_secret=$${CLIENT_SECRET}&scope=PRINCIPAL_ROLE:ALL" \
+          | jq -r '.access_token')
+
+        curl --fail-with-body -s -X POST http://polaris:8181/api/management/v1/catalogs \
+          -H "Authorization: Bearer $${TOKEN}" \
+          -H 'Content-Type: application/json' \
+          -H 'Polaris-Realm: POLARIS' \
+          -d "{
+            \"catalog\": {
+              \"name\": \"$${CATALOG_NAME}\",
+              \"type\": \"INTERNAL\",
+              \"readOnly\": false,
+              \"properties\": {\"default-base-location\": \"s3://bucket123\"},
+              \"storageConfigInfo\": {
+                \"storageType\": \"S3\",
+                \"allowedLocations\": [\"s3://bucket123\"],
+                \"endpoint\": \"http://minio:9000\",
+                \"endpointInternal\": \"http://minio:9000\",
+                \"pathStyleAccess\": true,
+                \"region\": \"us-west-2\"
+              }
+            }
+          }"
+
+        curl --fail-with-body -s -X PUT \
+          "http://polaris:8181/api/management/v1/catalogs/$${CATALOG_NAME}/catalog-roles/catalog_admin/grants" \
+          -H "Authorization: Bearer $${TOKEN}" \
+          -H 'Content-Type: application/json' \
+          -H 'Polaris-Realm: POLARIS' \
+          -d '{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}'
+
+        touch /tmp/polaris-setup-done
+        tail -f /dev/null
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/polaris-setup-done"]
+      interval: 1s
+      timeout: 10s
+      retries: 240
+
+  flink-job:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink-job
+    platform: linux/amd64
+    container_name: iceberg-converter-flink-job
+    depends_on:
+      polaris-setup:
+        condition: service_healthy
+    volumes:
+      - ./flink_cdc_writer.py:/demo/flink_cdc_writer.py
+      - ./jars:/demo/jars/
+    environment:
+      CATALOG_URI: http://polaris:8181/api/catalog
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2
+    # socat binds to :9000 and forwards to minio:9000; the healthcheck
+    # confirms the tunnel is alive by hitting the MinIO health endpoint
+    # through it (curl is available in the flink-job image).
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      start_period: 10s
+      interval: 3s
+      retries: 20
+
+  # ── Flink cluster ─────────────────────────────────────────────────────────
+
+  flink-jobmanager:
+    image: apache/flink:1.18-scala_2.12
+    platform: linux/amd64
+    command: jobmanager
+    depends_on:
+      polaris-setup:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./jars:/opt/flink/usrlib/
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jobmanager
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/overview"]
+      start_period: 15s
+      interval: 5s
+      retries: 15
+
+  # ── Pipeline one-shot services ────────────────────────────────────────────
+  # Each runs once on `docker compose up --build`, chained via
+  # service_completed_successfully. They will not re-run on subsequent
+  # `docker compose up` unless the containers are removed.
+
+  setup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      polaris-setup:
+        condition: service_healthy
+    entrypoint: ["python3", "/demo/table_setup.py"]
+    environment:
+      JAVA_HOME: /opt/java/openjdk
+      CATALOG_URI: http://polaris:8181/api/catalog
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2
+    restart: "no"
+
+  flink-cdc:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink-job
+    platform: linux/amd64
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      flink-job:
+        condition: service_healthy
+    volumes:
+      - ./flink_cdc_writer.py:/demo/flink_cdc_writer.py
+      - ./jars:/demo/jars/
+    entrypoint: ["python3", "/demo/flink_cdc_writer.py"]
+    environment:
+      CATALOG_URI: http://polaris:8181/api/catalog
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2
+    restart: "no"
+
+  # ── Notebook (JupyterLab) ─────────────────────────────────────────────────
+
+  notebook:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      flink-cdc:
+        condition: service_completed_successfully
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./notebooks:/demo/notebooks
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      JAVA_HOME: /opt/java/openjdk
+      CATALOG_URI: http://polaris:8181/api/catalog
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2
+    command: >
+      jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root
+      --NotebookApp.token=iceberg --notebook-dir=/demo/notebooks
+
+  # ── Flink taskmanager ─────────────────────────────────────────────────────
+
+  flink-taskmanager:
+    image: apache/flink:1.18-scala_2.12
+    platform: linux/amd64
+    command: taskmanager
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+    volumes:
+      - ./jars:/opt/flink/usrlib/
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jobmanager
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_REGION: us-west-2

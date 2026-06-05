@@ -1,0 +1,15 @@
+# Maven build output
+converter/target/
+
+# Downloaded JARs (rebuilt by Dockerfile.flink-job at build time)
+jars/
+
+# Pip download cache
+pip-cache/
+
+# Jupyter
+.ipynb_checkpoints/
+notebooks/spark-warehouse/
+
+# macOS
+.DS_Store

@@ -1,0 +1,33 @@
+FROM eclipse-temurin:17-jre-jammy
+
+# Install Python3 and pip
+RUN apt-get update -q && \
+    apt-get install -y -q python3 python3-pip curl socat && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install PyFlink
+RUN pip3 install --no-cache-dir apache-flink==1.18.0
+
+# Pre-download JARs directly into PyFlink's lib directory so they land on
+# the bootstrap classpath when the Py4J gateway JVM starts. No runtime
+# staging needed — they're baked into the image.
+RUN PYFLINK_LIB=$(python3 -c "import pyflink, os; print(os.path.join(os.path.dirname(pyflink.__file__), 'lib'))") && \
+    curl -sL -o "$PYFLINK_LIB/iceberg-flink-runtime-1.18-1.7.1.jar" \
+      https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-flink-runtime-1.18/1.7.1/iceberg-flink-runtime-1.18-1.7.1.jar && \
+    curl -sL -o "$PYFLINK_LIB/flink-shaded-hadoop-2-uber-2.8.3-10.0.jar" \
+      https://repo1.maven.org/maven2/org/apache/flink/flink-shaded-hadoop-2-uber/2.8.3-10.0/flink-shaded-hadoop-2-uber-2.8.3-10.0.jar && \
+    curl -sL -o "$PYFLINK_LIB/iceberg-aws-bundle-1.7.1.jar" \
+      https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-aws-bundle/1.7.1/iceberg-aws-bundle-1.7.1.jar
+
+# Also drop the iceberg-flink JAR into /demo/jars/ so the Flink cluster
+# containers (which mount ./jars:/opt/flink/usrlib/) pick it up.
+RUN mkdir -p /demo/jars
+RUN PYFLINK_LIB=$(python3 -c "import pyflink, os; print(os.path.join(os.path.dirname(pyflink.__file__), 'lib'))") && \
+    cp "$PYFLINK_LIB/iceberg-flink-runtime-1.18-1.7.1.jar" /demo/jars/
+
+COPY flink_cdc_writer.py /demo/
+
+# Forward localhost:9000 → minio:9000 so Polaris-vended S3 credentials work
+# inside this container. Polaris vends endpoint=localhost:9000 for external
+# clients; socat makes that address valid inside the container too.
+CMD ["bash", "-c", "socat TCP-LISTEN:9000,fork,reuseaddr TCP:minio:9000 & sleep infinity"]
