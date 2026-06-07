@@ -9,12 +9,12 @@ from pyflink.common import Row
 from pyflink.common.typeinfo import Types
 
 CATALOG_URI        = os.environ.get("CATALOG_URI",  "http://localhost:8181/api/catalog")
-S3_ENDPOINT        = os.environ.get("S3_ENDPOINT",  "http://localhost:9000")
+S3_ENDPOINT        = os.environ.get("S3_ENDPOINT",  "").strip()
 S3_ACCESS_KEY      = os.environ.get("AWS_ACCESS_KEY_ID",     "polaris_root")
 S3_SECRET_KEY      = os.environ.get("AWS_SECRET_ACCESS_KEY", "polaris_pass")
 S3_REGION          = os.environ.get("AWS_REGION",            "us-west-2")
 CATALOG_WAREHOUSE  = "quickstart_catalog"
-CATALOG_CREDENTIAL = "root:s3cr3t"
+CATALOG_CREDENTIAL = os.environ.get("CATALOG_CREDENTIAL", "root:s3cr3t")
 CATALOG_SCOPE      = "PRINCIPAL_ROLE:ALL"
 
 # Table coordinates — hardcoded to match table_setup.py
@@ -110,19 +110,24 @@ def java_map(d: dict):
         m.put(k, v)
     return m
 
-catalog_props = java_map({
+_catalog_props_dict = {
     "uri":               CATALOG_URI,
     "warehouse":         CATALOG_WAREHOUSE,
     "credential":        CATALOG_CREDENTIAL,
     "scope":             CATALOG_SCOPE,
     "oauth2-server-uri": CATALOG_URI + "/v1/oauth/tokens",
     "io-impl":              "org.apache.iceberg.aws.s3.S3FileIO",
-    "s3.endpoint":          S3_ENDPOINT,
-    "s3.path-style-access": "true",
     "s3.access-key-id":     S3_ACCESS_KEY,
     "s3.secret-access-key": S3_SECRET_KEY,
     "s3.region":            S3_REGION,
-})
+}
+# Local mode uses MinIO with a custom endpoint and path-style access.
+# Cloud mode omits these and uses native AWS S3.
+if S3_ENDPOINT:
+    _catalog_props_dict["s3.endpoint"]          = S3_ENDPOINT
+    _catalog_props_dict["s3.path-style-access"] = "true"
+
+catalog_props = java_map(_catalog_props_dict)
 
 # ---------------------------------------------------------------------------
 # Pre-flight: count how many Flink CDC batches have already run on the

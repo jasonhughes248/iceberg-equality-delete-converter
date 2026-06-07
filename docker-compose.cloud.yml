@@ -1,0 +1,32 @@
+# docker-compose.cloud.yml — cloud infrastructure overlay
+#
+# Adds Snowflake connectivity (credentials, config.toml mount) and opens
+# the cloud notebook (explore-cloud.ipynb) which includes Snowflake setup
+# and query cells.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.cloud.yml \
+#     --env-file .env.cloud up --build
+
+services:
+
+  notebook:
+    volumes:
+      # Mount only the cloud notebook — explore-local.ipynb is not present in the container.
+      - ./notebooks/explore-cloud.ipynb:/demo/notebooks/explore-cloud.ipynb
+      # Mount ~/.snowflake so the connector can use a named connection from config.toml
+      # (supports key-pair / JWT auth, which works when MFA is required)
+      - ${HOME}/.snowflake:/root/.snowflake:ro
+    environment:
+      # Optional — set one of these to run Snowflake queries directly from the notebook.
+      # If neither is set, the notebook prints the SQL for you to run in Snowsight instead.
+      #
+      # Option A (recommended): named connection from ~/.snowflake/config.toml.
+      # Works with key-pair/JWT auth — no MFA prompts, no password needed.
+      SNOWFLAKE_CONNECTION: ${SNOWFLAKE_CONNECTION:-}
+      # Option B: explicit credentials (only works for accounts without MFA enforced).
+      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:-}
+      SNOWFLAKE_USER: ${SNOWFLAKE_USER:-}
+      SNOWFLAKE_PASSWORD: ${SNOWFLAKE_PASSWORD:-}
+      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:-COMPUTE_WH}
+      NOTEBOOK_DEFAULT: explore-cloud.ipynb

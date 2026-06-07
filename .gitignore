@@ -11,5 +11,8 @@ pip-cache/
 .ipynb_checkpoints/
 notebooks/spark-warehouse/
 
+# Cloud env file — contains real AWS credentials; never commit this
+.env.cloud
+
 # macOS
 .DS_Store

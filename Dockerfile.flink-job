@@ -27,7 +27,7 @@ RUN PYFLINK_LIB=$(python3 -c "import pyflink, os; print(os.path.join(os.path.dir
 
 COPY flink_cdc_writer.py /demo/
 
-# Forward localhost:9000 → minio:9000 so Polaris-vended S3 credentials work
-# inside this container. Polaris vends endpoint=localhost:9000 for external
-# clients; socat makes that address valid inside the container too.
-CMD ["bash", "-c", "socat TCP-LISTEN:9000,fork,reuseaddr TCP:minio:9000 & sleep infinity"]
+# In local mode, Polaris vends S3 credentials pointing at localhost:9000.
+# socat tunnels that to minio:9000 inside the container so writes succeed.
+# In cloud mode S3_ENDPOINT is empty, so socat is skipped.
+CMD ["bash", "-c", "if [ -n \"${S3_ENDPOINT}\" ]; then socat TCP-LISTEN:9000,fork,reuseaddr TCP:minio:9000 & fi; sleep infinity"]

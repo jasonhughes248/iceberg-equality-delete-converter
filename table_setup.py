@@ -4,7 +4,10 @@ from pyspark.sql import SparkSession
 # Use the container JDK; fall back to whatever's on PATH if not set.
 os.environ.setdefault("JAVA_HOME", "/opt/java/openjdk")
 
-spark = (
+_s3_endpoint   = os.environ.get("S3_ENDPOINT", "").strip()
+_credential    = os.environ.get("CATALOG_CREDENTIAL", "root:s3cr3t")
+
+_builder = (
     SparkSession.builder.appName("iceberg-converter-setup")
     .config(
         "spark.jars.packages",
@@ -20,13 +23,10 @@ spark = (
     .config("spark.sql.catalog.demo.uri",
             os.environ.get("CATALOG_URI", "http://polaris:8181/api/catalog"))
     .config("spark.sql.catalog.demo.warehouse", "quickstart_catalog")
-    .config("spark.sql.catalog.demo.credential", "root:s3cr3t")
+    .config("spark.sql.catalog.demo.credential", _credential)
     .config("spark.sql.catalog.demo.scope", "PRINCIPAL_ROLE:ALL")
     .config("spark.sql.catalog.demo.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-    .config("spark.sql.catalog.demo.s3.region", "us-west-2")
-    .config("spark.sql.catalog.demo.s3.endpoint",
-            os.environ.get("S3_ENDPOINT", "http://minio:9000"))
-    .config("spark.sql.catalog.demo.s3.path-style-access", "true")
+    .config("spark.sql.catalog.demo.s3.region", os.environ.get("AWS_REGION", "us-west-2"))
     .config("spark.sql.catalog.demo.s3.access-key-id",
             os.environ.get("AWS_ACCESS_KEY_ID", "polaris_root"))
     .config("spark.sql.catalog.demo.s3.secret-access-key",
@@ -38,8 +38,18 @@ spark = (
     .config("spark.ui.enabled", "false")
     .config("spark.sql.shuffle.partitions", "4")
     .master("local[2]")
-    .getOrCreate()
 )
+
+# Local mode uses MinIO with a custom endpoint and path-style access.
+# Cloud mode omits these and uses native AWS S3.
+if _s3_endpoint:
+    _builder = (
+        _builder
+        .config("spark.sql.catalog.demo.s3.endpoint", _s3_endpoint)
+        .config("spark.sql.catalog.demo.s3.path-style-access", "true")
+    )
+
+spark = _builder.getOrCreate()
 
 spark.sparkContext.setLogLevel("WARN")
 

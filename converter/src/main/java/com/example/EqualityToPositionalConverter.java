@@ -38,9 +38,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-public class IcebergConverter {
+public class EqualityToPositionalConverter {
 
-    private static final Logger log = LoggerFactory.getLogger(IcebergConverter.class);
+    private static final Logger log = LoggerFactory.getLogger(EqualityToPositionalConverter.class);
 
     public static void main(String[] args) throws Exception {
         System.setProperty(
@@ -142,9 +142,9 @@ public class IcebergConverter {
         String warehouse   = env("CATALOG_WAREHOUSE",    "quickstart_catalog");
         String credential  = env("CATALOG_CREDENTIAL",   "root:s3cr3t");
         String scope       = env("CATALOG_SCOPE",        "PRINCIPAL_ROLE:ALL");
-        String s3Endpoint  = env("S3_ENDPOINT",          "http://localhost:9000");
-        String s3AccessKey = env("S3_ACCESS_KEY_ID",     "polaris_root");
-        String s3SecretKey = env("S3_SECRET_ACCESS_KEY", "polaris_pass");
+        String s3Endpoint  = env("S3_ENDPOINT",          "");
+        String s3AccessKey = env("AWS_ACCESS_KEY_ID",     "polaris_root");
+        String s3SecretKey = env("AWS_SECRET_ACCESS_KEY", "polaris_pass");
         String s3Region    = env("S3_REGION",            "us-west-2");
 
         log.info("Connecting to catalog at: {}", catalogUri);
@@ -156,11 +156,14 @@ public class IcebergConverter {
         props.put("credential",           credential);
         props.put("scope",                scope);
         props.put("io-impl",              "org.apache.iceberg.aws.s3.S3FileIO");
-        props.put("s3.endpoint",          s3Endpoint);
-        props.put("s3.path-style-access", "true");
         props.put("s3.access-key-id",     s3AccessKey);
         props.put("s3.secret-access-key", s3SecretKey);
         props.put("s3.region",            s3Region);
+        // Only configure a custom S3 endpoint in local/MinIO mode; omit for native AWS S3
+        if (!s3Endpoint.isEmpty()) {
+            props.put("s3.endpoint",          s3Endpoint);
+            props.put("s3.path-style-access", "true");
+        }
 
         RESTCatalog catalog = new RESTCatalog();
         catalog.initialize("converter", props);

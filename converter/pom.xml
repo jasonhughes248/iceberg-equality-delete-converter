@@ -161,7 +161,7 @@
                 <configuration>
                     <archive>
                         <manifest>
-                            <mainClass>com.example.IcebergConverter</mainClass>
+                            <mainClass>com.example.EqualityToPositionalConverter</mainClass>
                         </manifest>
                         <manifestEntries>
                             <Implementation-Title>iceberg-converter</Implementation-Title>
